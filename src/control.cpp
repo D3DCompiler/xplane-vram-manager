@@ -310,12 +310,89 @@ static XPLMDataRef s_overRef  = nullptr;
 static int   s_purgeTrimPrev = -1;  // cloud-trim mode before the purge pushed level 4
 static float s_purgeMinPct  = 100.0f; // lowest usage seen during the purge
 
+// ---- purge end condition: watch the engine's own response ----------------
+// X-Plane appends lines such as
+//   I/TEX: Target scale moved to 0.500000. Texture usage is ...
+// to Log.txt whenever it changes its texture scale.  While the purge is
+// active that file is tailed; a rise of the scale (or of the frame rate)
+// means the engine reacted, and the purge state is then cancelled.
+static long long s_purgeLogPos    = 0;
+static float     s_purgeScale0    = -1.0f;  // scale when the purge started
+static float     s_purgeScaleLow  = 9.0f;   // lowest scale seen while purging
+static float     s_purgeScaleLast = -1.0f;  // last scale seen in the log
+static float     s_purgeFps0      = 0.0f;
+static bool      s_purgeReaction  = false;  // engine raised scale or fps
+static double    s_purgeProbeAt   = 0.0;
+static double    s_purgeDeadline  = 0.0;
+
+static std::string PurgeLogPath() {
+    char sys[512] = {};
+    XPLMGetSystemPath(sys);
+    std::string p(sys);
+    if (!p.empty() && p.back() != '\\' && p.back() != '/') p += '\\';
+    p += "Log.txt";
+    return p;
+}
+
+// last "Target scale moved to <float>" in the text, if any
+static bool ScanTargetScale(const std::string& text, float* out) {
+    static const char key[] = "Target scale moved to ";
+    const size_t klen = sizeof(key) - 1;
+    bool found = false;
+    size_t pos = 0;
+    while ((pos = text.find(key, pos)) != std::string::npos) {
+        double v = atof(text.c_str() + pos + klen);
+        if (v > 0.0) { *out = (float)v; found = true; }
+        pos += 1;
+    }
+    return found;
+}
+
+static void PumpPurgeEndCheck(double now);
+
+static void PumpPurgeEndCheck(double now) {
+    if (now - s_purgeProbeAt < 0.25) return;
+    s_purgeProbeAt = now;
+
+    FILE* fp = fopen(PurgeLogPath().c_str(), "rb");
+    if (fp) {
+        fseek(fp, 0, SEEK_END);
+        long sz = ftell(fp);
+        if (sz > s_purgeLogPos) {
+            fseek(fp, (long)s_purgeLogPos, SEEK_SET);
+            std::string chunk((size_t)(sz - s_purgeLogPos), '\0');
+            size_t rd = fread(&chunk[0], 1, chunk.size(), fp);
+            chunk.resize(rd);
+            float sc = -1.0f;
+            if (ScanTargetScale(chunk, &sc)) {
+                if (s_purgeScale0 > 0.0f && sc > s_purgeScaleLast * 1.01f && !s_purgeReaction) {
+                    Log("VRAM: purge: engine raised texture scale %.3f -> %.3f after %.1fs",
+                        (double)s_purgeScaleLast, (double)sc, now - s_purgeT0);
+                    s_purgeReaction = true;
+                }
+                s_purgeScaleLast = sc;
+                if (sc < s_purgeScaleLow) s_purgeScaleLow = sc;
+            }
+            s_purgeLogPos = sz;
+        }
+        fclose(fp);
+    }
+
+    if (gRt.fps > s_purgeFps0 * 1.05f + 1.0f && !s_purgeReaction) {
+        Log("VRAM: purge: frame rate recovered %.0f -> %.0f after %.1fs",
+            (double)s_purgeFps0, (double)gRt.fps, now - s_purgeT0);
+        s_purgeReaction = true;
+    }
+}
+
 static void PumpPurge(double now) {
     double age = now - s_purgeT0;
     float hold = s_purgeHoldUsed > 0.5f ? s_purgeHoldUsed : 0.5f;
     if (s_purgePhase == 1 && gRt.vram.pct > 0.0f && gRt.vram.pct < s_purgeMinPct)
         s_purgeMinPct = gRt.vram.pct;
-    if (s_purgePhase == 1 && age > (double)hold) {
+    if (s_purgePhase == 1 && s_pagingActive) PumpPurgeEndCheck(now);
+    if (s_purgePhase == 1 && age > (double)hold &&
+        (!s_pagingActive || s_purgeReaction || age > 25.0)) {
         if (s_pagingActive && s_pagingRef) {
             XPLMSetDataf(s_pagingRef, s_pagingOrig);
             s_pagingActive = false;
@@ -335,8 +412,9 @@ static void PumpPurge(double now) {
 
             s_purgePhase = 0;
             gRt.purging  = false;
-            Log("VRAM: purge finished after %.1fs, paging restored to %.0f m, usage %.1f%% (lowest %.1f%%)",
-                age, (double)s_pagingOrig, gRt.vram.pct, s_purgeMinPct);
+            Log("VRAM: purge finished after %.1fs (%s), paging restored to %.0f m, usage %.1f%% (lowest %.1f%%)",
+                age, s_purgeReaction ? "engine reacted" : "timeout",
+                (double)s_pagingOrig, gRt.vram.pct, s_purgeMinPct);
             return;
         }
         float before = gRt.lodNow > 0.001f ? gRt.lodNow : gRt.lodBase * gRt.factor;
@@ -924,6 +1002,36 @@ static bool StartPurge(float depthIn, float holdIn, bool verbose, float pagingM 
             Ctrl_ApplyCloudTrim(4);
             Log("VRAM: purge: cloud trim pushed to Extreme (was level %d)", s_purgeTrimPrev);
         }
+
+        // Baseline for the end condition: the last texture scale in Log.txt
+        // right now, and the frame rate when the purge starts.
+        s_purgeReaction  = false;
+        s_purgeFps0      = gRt.fps;
+        s_purgeScale0    = -1.0f;
+        s_purgeScaleLast = -1.0f;
+        s_purgeScaleLow  = 9.0f;
+        s_purgeProbeAt   = 0.0;
+        {
+            FILE* fp = fopen(PurgeLogPath().c_str(), "rb");
+            if (fp) {
+                fseek(fp, 0, SEEK_END);
+                long sz = ftell(fp);
+                long from = sz > 131072 ? sz - 131072 : 0;
+                fseek(fp, from, SEEK_SET);
+                std::string tail((size_t)(sz - from), '\0');
+                size_t rd = fread(&tail[0], 1, tail.size(), fp);
+                tail.resize(rd);
+                float sc = -1.0f;
+                if (ScanTargetScale(tail, &sc)) {
+                    s_purgeScale0    = sc;
+                    s_purgeScaleLast = sc;
+                }
+                s_purgeLogPos = sz;
+                fclose(fp);
+            }
+        }
+        Log("VRAM: purge: baseline texture scale %.3f, fps %.0f",
+            (double)(s_purgeScale0 > 0.0f ? s_purgeScale0 : -1.0f), (double)s_purgeFps0);
 
         s_purgeMinPct = gRt.vram.pct;
         s_purgeT0       = now;
