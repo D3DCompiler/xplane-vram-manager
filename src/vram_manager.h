@@ -4,7 +4,7 @@
 #pragma once
 
 // Version scheme: x.x.xx (the last two digits are a build/patch counter).
-#define VRAMMGR_VERSION "1.9.24"
+#define VRAMMGR_VERSION "1.9.25"
 
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN

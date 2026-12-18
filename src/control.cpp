@@ -307,10 +307,15 @@ static void WriteLod(float value, double now, float ignoredIfNotApplied) {
 // lowering the texture level is what makes the panel/cockpit go blurry.
 static XPLMDataRef s_fudgeRef = nullptr;
 static XPLMDataRef s_overRef  = nullptr;
+static int   s_texResOrig   = 0;    // texture level saved for the purge dip
+static bool  s_texResDipped = false;
+static float s_purgeMinPct  = 100.0f; // lowest usage seen during the purge
 
 static void PumpPurge(double now) {
     double age = now - s_purgeT0;
     float hold = s_purgeHoldUsed > 0.5f ? s_purgeHoldUsed : 0.5f;
+    if (s_purgePhase == 1 && gRt.vram.pct > 0.0f && gRt.vram.pct < s_purgeMinPct)
+        s_purgeMinPct = gRt.vram.pct;
     if (s_purgePhase == 1 && age > (double)hold) {
         if (s_pagingActive && s_pagingRef) {
             XPLMSetDataf(s_pagingRef, s_pagingOrig);
@@ -322,10 +327,16 @@ static void PumpPurge(double now) {
                 Log("VRAM: purge: texture budget restored (fudge %.2f)",
                     (double)s_purgeFudgeOrig);
             }
+            if (s_texResDipped) {
+                XPLMDataRef tr = XPLMFindDataRef("sim/private/controls/reno/tex_res");
+                if (tr) XPLMSetDatai(tr, s_texResOrig);
+                s_texResDipped = false;
+                Log("VRAM: purge: texture level restored to %d", s_texResOrig);
+            }
             s_purgePhase = 0;
             gRt.purging  = false;
-            Log("VRAM: purge finished after %.1fs, paging restored to %.0f m, usage %.1f%%",
-                age, (double)s_pagingOrig, gRt.vram.pct);
+            Log("VRAM: purge finished after %.1fs, paging restored to %.0f m, usage %.1f%% (lowest %.1f%%)",
+                age, (double)s_pagingOrig, gRt.vram.pct, s_purgeMinPct);
             return;
         }
         float before = gRt.lodNow > 0.001f ? gRt.lodNow : gRt.lodBase * gRt.factor;
@@ -904,6 +915,23 @@ static bool StartPurge(float depthIn, float holdIn, bool verbose, float pagingM 
             Log("VRAM: purge: texture budget squeezed (fudge %.2f -> %.2f)",
                 (double)s_purgeFudgeOrig, (double)(s_purgeFudgeOrig * 0.15f));
         }
+
+        // The two writes above did not move the counter in testing.  What
+        // always makes X-Plane rebuild its texture set is a change of the
+        // texture resolution level: dip it for the hold time, restore after.
+        XPLMDataRef tr = XPLMFindDataRef("sim/private/controls/reno/tex_res");
+        if (tr) {
+            int cur = XPLMGetDatai(tr);
+            if (cur >= 2) {
+                s_texResOrig   = cur;
+                s_texResDipped = true;
+                int dip = cur - 2 < 1 ? 1 : cur - 2;
+                XPLMSetDatai(tr, dip);
+                Log("VRAM: purge: texture level dipped %d -> %d for %.1fs",
+                    cur, dip, (double)s_pagingHold);
+            }
+        }
+        s_purgeMinPct = gRt.vram.pct;
         s_purgeT0       = now;
         s_purgeHoldUsed = s_pagingHold;
         gRt.vramBeforeGB = (double)gRt.vram.processBytes / 1073741824.0;
@@ -936,6 +964,7 @@ static bool StartPurge(float depthIn, float holdIn, bool verbose, float pagingM 
     s_purgePhase    = 1;
     s_purgeT0       = now;
     s_purgeHoldUsed = holdIn > 0.5f ? holdIn : 1.5f;
+    s_purgeMinPct   = gRt.vram.pct;
     gRt.vramBeforeGB = (double)gRt.vram.processBytes / 1073741824.0;
     gRt.fpsBefore    = gRt.fps;
     gRt.purgeDoneSec = -1.0;
