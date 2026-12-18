@@ -105,6 +105,12 @@ static void MenuHandler(void* inMenuRef, void* inItemRef) {
         case 5: Ctrl_ReloadScenery(); break;
         case 6: Panel_CycleScale(); break;
         case 7: About(); break;
+        case 8: {   // X-Plane's own VRAM breakdown window
+            XPLMDataRef r = XPLMFindDataRef("sim/developer/toggle_vram_profiler");
+            if (r) { XPLMSetDatai(r, 1); Log("VRAM: toggled X-Plane VRAM profiler"); }
+            else   Log("VRAM: VRAM profiler not available in this build");
+            break;
+        }
         default: break;
     }
 }
@@ -152,6 +158,8 @@ void Menu_Init() {
     XPLMAppendMenuSeparator(sMenu);
     sItemUi     = XPLMAppendMenuItem(sMenu, "UI size", (void*)6, 1);
     sItemAbout  = XPLMAppendMenuItem(sMenu, "About / diagnostics", (void*)7, 1);
+    XPLMAppendMenuItem(sMenu, "Show X-Plane VRAM profiler", (void*)8, 1);
+    XPLMAppendMenuSeparator(sMenu);
 
     if (!sCommandsCreated) {
         sCmdPanel = XPLMCreateCommand("vrammanager/panel", "VRAM Manager: show/hide panel");

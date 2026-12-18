@@ -442,9 +442,9 @@ static void DrawPanel() {
                sHot == W_AUTOPURGE || sActive == W_AUTOPURGE);
 
     {
-        static const char* kLevels[3] = { "Off", "Light", "Max" };
+        static const char* kLevels[5] = { "Off", "Light", "Max", "Auto", "Extreme" };
         char label[160];
-        int mode = gSet.cloudTrim < 0 ? 0 : (gSet.cloudTrim > 3 ? 3 : gSet.cloudTrim);
+        int mode = gSet.cloudTrim < 0 ? 0 : (gSet.cloudTrim > 4 ? 4 : gSet.cloudTrim);
         if (mode == 3) {
             if (gRt.cloudTrimmed > 0)
                 snprintf(label, sizeof(label), "Cloud trim: Auto (now %s, %d knobs, follows VRAM)",

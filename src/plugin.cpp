@@ -4,6 +4,7 @@
 #include <mmsystem.h>
 
 #include <cwchar>
+#include <cstring>
 
 Settings gSet;
 
@@ -14,6 +15,17 @@ void Log(const char* fmt, ...) {
     va_start(ap, fmt);
     vsnprintf(buf, sizeof(buf), fmt, ap);
     va_end(ap);
+
+    // Rate limit identical messages.  A write loop once produced thousands of
+    // lines per minute and the log traffic itself became a stability problem.
+    static char   lastMsg[1024] = {};
+    static double lastAt = 0.0;
+    double now = NowSec();
+    if (strcmp(buf, lastMsg) == 0 && (now - lastAt) < 0.5) return;
+    strncpy(lastMsg, buf, sizeof(lastMsg) - 1);
+    lastMsg[sizeof(lastMsg) - 1] = 0;
+    lastAt = now;
+
     char line[1152];
     _snprintf(line, sizeof(line), "[VRAMManager] %s\n", buf);
     line[sizeof(line) - 1] = 0;

@@ -442,7 +442,7 @@ void Ctrl_SetPagingDistance(float metres) {
     static double lastWrite = -1.0;
     static float  lastValue = -1.0f;
     double now = NowSec();
-    if (fabsf(metres - lastValue) < 1.0f) return;
+    if (fabsf(metres - lastValue) < 1.0f) { gRt.pagingNow = metres; return; }
     if (lastWrite > 0.0 && (now - lastWrite) < 0.5) return;
     lastWrite = now;
     lastValue = metres;
@@ -534,7 +534,7 @@ void Ctrl_SetTextureBudget(float mult) {
     static double lastWrite = -1.0;
     static float  lastValue = -1.0f;
     double now = NowSec();
-    if (fabsf(mult - lastValue) < 0.001f) return;
+    if (fabsf(mult - lastValue) < 0.001f) { gRt.texBudget = mult; return; }
     if (lastWrite > 0.0 && (now - lastWrite) < 0.5) return;
     lastWrite = now;
     lastValue = mult;
@@ -562,14 +562,14 @@ struct TrimKnob {
     bool        applied;
 };
 
-static TrimKnob s_trim[24];
+static TrimKnob s_trim[48];
 static int      s_trimCount   = 0;
 static int      s_trimApplied = 0;
 
 static void BuildTrimList(int level) {
     s_trimCount = 0;
     auto add = [](const char* n, float target, int mode) {
-        if (s_trimCount < 24) {
+        if (s_trimCount < 48) {
             s_trim[s_trimCount].name = n;
             s_trim[s_trimCount].target = target;
             s_trim[s_trimCount].mode = mode;
@@ -586,29 +586,43 @@ static void BuildTrimList(int level) {
     // precipitation 512, shadow_cascades 2, shadow_steps 8.
     // SSAO / MSAA / texture quality are deliberately NOT touched - those are
     // X-Plane's own graphics settings, not something a plugin should override.
-    add("sim/private/controls/clouds/precipitation_resolution", 0.0f, 1);  // halve
+    const bool ex = (level >= 4);              // Extreme uses absolute targets
+    add("sim/private/controls/clouds/precipitation_resolution", ex ? 128.0f : 0.0f, ex ? 0 : 1);
     add("sim/private/controls/cloud/shadow_steps",              6.0f, 0);
     if (level >= 2) {
         // Mild: keep the noise volume at full resolution (128) and only let
         // X-Plane compress it - precision drops a little, the cloud silhouette
         // does not change (halving the resolution is what flattened the base).
         add("sim/private/controls/clouds/noise_compression",        1.0f, 0);
-        add("sim/private/controls/clouds/shadow_size",              0.0f, 1);  // halve
-        add("sim/private/controls/new_clouds/shadow_map_width",     0.0f, 1);  // halve
+        add("sim/private/controls/clouds/shadow_size",              ex ? 256.0f : 0.0f, ex ? 0 : 1);
+        add("sim/private/controls/new_clouds/shadow_map_width",     ex ? 128.0f : 0.0f, ex ? 0 : 1);
         add("sim/private/controls/cloud/shadow_cascades",           1.0f, 0);
-        // render targets and probes: half resolution is nearly invisible
-        add("sim/private/controls/fbo/shadow_cam_size",             0.0f, 3);
-        add("sim/private/controls/lighting/probe_resolution",       0.0f, 3);
+        // render targets and probes: half resolution is nearly invisible;
+        // Extreme goes to a quarter instead
+        add("sim/private/controls/fbo/shadow_cam_size",             ex ? 1024.0f : 0.0f, ex ? 0 : 3);
+        add("sim/private/controls/lighting/probe_resolution",       ex ? 64.0f : 0.0f, ex ? 0 : 3);
         add("sim/private/controls/ibl/cloud_res",                   0.0f, 3);
         add("sim/private/controls/ibl/scattering_res",              0.0f, 3);
-        add("sim/private/controls/scattering/cache_width",          0.0f, 3);
-        add("sim/private/controls/scattering/cache_height",         0.0f, 3);
-        add("sim/private/controls/cloud/resolution_max",            0.0f, 3);
+        add("sim/private/controls/scattering/cache_width",          ex ? 16.0f : 0.0f, ex ? 0 : 3);
+        add("sim/private/controls/scattering/cache_height",         ex ? 16.0f : 0.0f, ex ? 0 : 3);
+        add("sim/private/controls/cloud/resolution_max",            ex ? 480.0f : 0.0f, ex ? 0 : 3);
         // volumetric fog is a second 3-D texture; it is low frequency, so half
         // resolution is hard to spot but returns ~7/8 of its memory
-        add("sim/private/controls/volumetric/fog/resolution_x",     0.0f, 1);
-        add("sim/private/controls/volumetric/fog/resolution_y",     0.0f, 1);
-        add("sim/private/controls/volumetric/fog/resolution_z",     0.0f, 1);
+        add("sim/private/controls/volumetric/fog/resolution_x",     ex ? 96.0f : 0.0f, ex ? 0 : 1);
+        add("sim/private/controls/volumetric/fog/resolution_y",     ex ? 32.0f : 0.0f, ex ? 0 : 1);
+        add("sim/private/controls/volumetric/fog/resolution_z",     ex ? 32.0f : 0.0f, ex ? 0 : 1);
+    }
+    if (level >= 4) {
+        // Extreme: also stop keeping scenery meshes resident and shrink the
+        // remaining distance-scaled resources.  Meant for users who accept
+        // visibly simpler distant scenery in exchange for memory.
+        add("sim/private/controls/dsf/base_terrain_in_vram",        0.0f, 0);
+        add("sim/private/controls/xdl/always_use_vram",             0.0f, 0);
+        add("sim/private/controls/clouds/shadow_extent_km",        64.0f, 0);
+        add("sim/private/controls/clouds/categorize_max_distance_km", 8.0f, 0);
+        add("sim/private/controls/lighting/probe_count",            1.0f, 0);
+        add("sim/private/controls/reno/aniso_filter",               1.0f, 0);
+        add("sim/private/controls/shadow/csm/far_limit_exterior", 500.0f, 0);
     }
 }
 static bool ReadKnob(XPLMDataRef r, int type, float* out) {
@@ -687,7 +701,7 @@ static bool ApplyTrimLevel(int level) {
     return s_trimApplied > 0;
 }
 bool Ctrl_ApplyCloudTrim(int level) {
-    gSet.cloudTrim = level < 0 ? 0 : (level > 3 ? 3 : level);
+    gSet.cloudTrim = level < 0 ? 0 : (level > 4 ? 4 : level);
     s_autoCloud = 0;
     gRt.cloudAuto = 0;
     if (gSet.cloudTrim == 3) return ApplyTrimLevel(0);   // Auto starts clean
@@ -753,6 +767,13 @@ void Ctrl_ProbeVramKnobs() {
         "sim/private/controls/terrain/num_cluster_draw",
         "sim/private/controls/water/enable_refraction",
         "sim/private/controls/ssao/downsample",
+        "sim/private/controls/dsf/base_terrain_in_vram",
+        "sim/private/controls/xdl/always_use_vram",
+        "sim/private/controls/clouds/shadow_extent_km",
+        "sim/private/controls/clouds/categorize_max_distance_km",
+        "sim/private/controls/cloud/resolution_scale",
+        "sim/private/controls/clouds/noise_compression",
+        "sim/private/controls/volumetric/fog/resolution_x",
         "sim/private/controls/reno/comp_texes",
         "sim/private/controls/reno/aniso_filter",
         "sim/private/controls/tex/preload_dist",
@@ -1192,10 +1213,26 @@ void Ctrl_Tick(double now, double dt) {
                 if (want > base) want = base;
             }
         }
-        if (fabsf(want - gRt.pagingNow) > 1.0f) {
-            Ctrl_SetPagingDistance(want);
-            Log("VRAM: texture paging -> %.0f m (usage %.1f%%, render distance %.0f%%)",
-                (double)want, s_ewma, (double)(gRt.factor * 100.0f));
+        // Act on a change of the *requested* value.  Comparing against the
+        // live dataref looped forever whenever the readback lagged behind the
+        // write, and each iteration wrote a log line.
+        {
+            static float  s_reqPaging    = -1.0f;
+            static double s_lastReassert = 0.0;
+            bool changed = fabsf(want - s_reqPaging) > 1.0f;
+            // Re-assert only if the engine itself moved the dataref away
+            // from what we asked for, and only every 5 s.
+            float live = PageDistRef() ? XPLMGetDataf(PageDistRef()) : 0.0f;
+            bool drifted = !changed && live > 1.0f &&
+                           fabsf(live - want) > 300.0f &&
+                           (now - s_lastReassert) > 5.0;
+            if (changed || drifted) {
+                if (drifted) s_lastReassert = now;
+                s_reqPaging = want;
+                Ctrl_SetPagingDistance(want);
+                Log("VRAM: texture paging -> %.0f m (usage %.1f%%, render distance %.0f%%)",
+                    (double)want, s_ewma, (double)(gRt.factor * 100.0f));
+            }
         }
     }
 
