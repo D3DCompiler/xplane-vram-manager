@@ -623,6 +623,12 @@ static void BuildTrimList(int level) {
         add("sim/private/controls/lighting/probe_count",            1.0f, 0);
         add("sim/private/controls/reno/aniso_filter",               1.0f, 0);
         add("sim/private/controls/shadow/csm/far_limit_exterior", 500.0f, 0);
+        // SSAO renders a full-screen depth/normal target and a blurred result;
+        // turning it off is the last full-screen render target a user can give up.
+        add("sim/private/controls/ssao/enable",                    0.0f, 0);
+        // Lower-frequency cloud noise volume: 256 -> 128 halves the voxel
+        // edges (8x fewer voxels).  The high-frequency volume is left alone.
+        add("sim/private/controls/clouds/noise_lo_resolution",    128.0f, 0);
     }
 }
 static bool ReadKnob(XPLMDataRef r, int type, float* out) {
