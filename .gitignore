@@ -11,8 +11,3 @@ Thumbs.db
 desktop.ini
 .vs/
 .vscode/
-
-# Local papers and notes - not part of the plugin
-/论文排版手册.md
-/VRAMManager_cn.*
-/VRAMManager_en.*
