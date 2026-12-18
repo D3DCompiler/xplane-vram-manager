@@ -282,6 +282,9 @@ static float  s_pagingHold    = 2.0f;
 static XPLMDataRef s_pagingRef = nullptr;   // tex/paging/max_distance
 static float  s_pagingOrig    = 0.0f;
 static bool   s_pagingActive  = false;
+static float  s_purgeFudgeOrig = 0.0f;
+static float  s_purgeOverOrig  = 0.0f;
+static bool   s_budgetPurge    = false;
 static double s_lastMicroSweep = -1.0;
 static float  s_aglM          = 0.0f;   // height above ground, metres
 static double s_lastAutoPurge = -1.0;
@@ -302,6 +305,9 @@ static void WriteLod(float value, double now, float ignoredIfNotApplied) {
 // Emergency purge = pull the render distance down hard for a few seconds so
 // X-Plane evicts far-away scenery.  Textures are deliberately NOT touched:
 // lowering the texture level is what makes the panel/cockpit go blurry.
+static XPLMDataRef s_fudgeRef = nullptr;
+static XPLMDataRef s_overRef  = nullptr;
+
 static void PumpPurge(double now) {
     double age = now - s_purgeT0;
     float hold = s_purgeHoldUsed > 0.5f ? s_purgeHoldUsed : 0.5f;
@@ -309,6 +315,13 @@ static void PumpPurge(double now) {
         if (s_pagingActive && s_pagingRef) {
             XPLMSetDataf(s_pagingRef, s_pagingOrig);
             s_pagingActive = false;
+            if (s_budgetPurge) {
+                if (s_fudgeRef) XPLMSetDataf(s_fudgeRef, s_purgeFudgeOrig);
+                if (s_overRef)  XPLMSetDataf(s_overRef, s_purgeOverOrig);
+                s_budgetPurge = false;
+                Log("VRAM: purge: texture budget restored (fudge %.2f)",
+                    (double)s_purgeFudgeOrig);
+            }
             s_purgePhase = 0;
             gRt.purging  = false;
             Log("VRAM: purge finished after %.1fs, paging restored to %.0f m, usage %.1f%%",
@@ -502,8 +515,6 @@ void Ctrl_SetTextureCompression(bool on) {
 // actually there.  The values are relative to X-Plane's own, and restored when
 // the multiplier goes back to 1.0 or the plugin is disabled.
 // ---------------------------------------------------------------------------
-static XPLMDataRef s_fudgeRef = nullptr;
-static XPLMDataRef s_overRef  = nullptr;
 static float       s_fudgeOrig = 1.05f;
 static float       s_overOrig  = 16.0f;
 static bool        s_budgetInit = false;
@@ -879,6 +890,20 @@ static bool StartPurge(float depthIn, float holdIn, bool verbose, float pagingM 
         XPLMSetDataf(s_pagingRef, pagingM);     // keep textures within pagingM metres
         s_pagingActive  = true;
         s_purgePhase    = 1;
+
+        // Clamping max_distance alone does not make the pager evict anything
+        // (measured: 5.40 -> 5.40 GB).  What does make it shrink its texture
+        // set is its budget: squeeze size_fudge_factor for the hold time.
+        BudgetRefs();
+        if (s_fudgeRef) {
+            s_purgeFudgeOrig = XPLMGetDataf(s_fudgeRef);
+            s_purgeOverOrig  = s_overRef ? XPLMGetDataf(s_overRef) : 0.0f;
+            XPLMSetDataf(s_fudgeRef, s_purgeFudgeOrig * 0.15f);
+            if (s_overRef) XPLMSetDataf(s_overRef, 1.0f);
+            s_budgetPurge = true;
+            Log("VRAM: purge: texture budget squeezed (fudge %.2f -> %.2f)",
+                (double)s_purgeFudgeOrig, (double)(s_purgeFudgeOrig * 0.15f));
+        }
         s_purgeT0       = now;
         s_purgeHoldUsed = s_pagingHold;
         gRt.vramBeforeGB = (double)gRt.vram.processBytes / 1073741824.0;
