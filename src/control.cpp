@@ -307,8 +307,7 @@ static void WriteLod(float value, double now, float ignoredIfNotApplied) {
 // lowering the texture level is what makes the panel/cockpit go blurry.
 static XPLMDataRef s_fudgeRef = nullptr;
 static XPLMDataRef s_overRef  = nullptr;
-static int   s_texResOrig   = 0;    // texture level saved for the purge dip
-static bool  s_texResDipped = false;
+static int   s_purgeTrimPrev = -1;  // cloud-trim mode before the purge pushed level 4
 static float s_purgeMinPct  = 100.0f; // lowest usage seen during the purge
 
 static void PumpPurge(double now) {
@@ -327,12 +326,13 @@ static void PumpPurge(double now) {
                 Log("VRAM: purge: texture budget restored (fudge %.2f)",
                     (double)s_purgeFudgeOrig);
             }
-            if (s_texResDipped) {
-                XPLMDataRef tr = XPLMFindDataRef("sim/private/controls/reno/tex_res");
-                if (tr) XPLMSetDatai(tr, s_texResOrig);
-                s_texResDipped = false;
-                Log("VRAM: purge: texture level restored to %d", s_texResOrig);
+            if (s_purgeTrimPrev >= 0) {
+                int prev = s_purgeTrimPrev;
+                s_purgeTrimPrev = -1;
+                Ctrl_ApplyCloudTrim(prev);
+                Log("VRAM: purge: cloud trim restored to level %d", prev);
             }
+
             s_purgePhase = 0;
             gRt.purging  = false;
             Log("VRAM: purge finished after %.1fs, paging restored to %.0f m, usage %.1f%% (lowest %.1f%%)",
@@ -916,21 +916,15 @@ static bool StartPurge(float depthIn, float holdIn, bool verbose, float pagingM 
                 (double)s_purgeFudgeOrig, (double)(s_purgeFudgeOrig * 0.15f));
         }
 
-        // The two writes above did not move the counter in testing.  What
-        // always makes X-Plane rebuild its texture set is a change of the
-        // texture resolution level: dip it for the hold time, restore after.
-        XPLMDataRef tr = XPLMFindDataRef("sim/private/controls/reno/tex_res");
-        if (tr) {
-            int cur = XPLMGetDatai(tr);
-            if (cur >= 2) {
-                s_texResOrig   = cur;
-                s_texResDipped = true;
-                int dip = cur - 2 < 1 ? 1 : cur - 2;
-                XPLMSetDatai(tr, dip);
-                Log("VRAM: purge: texture level dipped %d -> %d for %.1fs",
-                    cur, dip, (double)s_pagingHold);
-            }
+        // Non-texture layer only: push the cloud / shadow / probe / fog render
+        // targets to the deepest trim for the hold time, then restore the
+        // previous mode.  The texture resolution is never touched.
+        if (gSet.cloudTrim != 4) {
+            s_purgeTrimPrev = gSet.cloudTrim;
+            Ctrl_ApplyCloudTrim(4);
+            Log("VRAM: purge: cloud trim pushed to Extreme (was level %d)", s_purgeTrimPrev);
         }
+
         s_purgeMinPct = gRt.vram.pct;
         s_purgeT0       = now;
         s_purgeHoldUsed = s_pagingHold;
